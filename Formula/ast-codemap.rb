@@ -1,4 +1,4 @@
-class Codemap < Formula
+class AstCodemap < Formula
   desc "Local AST import graph, blast radius, tests, CODEOWNERS & git history for AI"
   homepage "https://jmclaughlin724.github.io/ast-codemap"
   version "0.3.1"

@@ -1,17 +1,19 @@
 # homebrew-tap
 
-Official Homebrew tap for [`ast-codemap`](https://github.com/jmclaughlin724/ast-codemap) (`codemap` CLI & stdio MCP server).
+Official Homebrew tap for [`ast-codemap`](https://github.com/jmclaughlin724/ast-codemap) (installs the `codemap` CLI & stdio MCP server).
 
 ## Install
 
 ```bash
-brew install jmclaughlin724/tap/codemap
+brew install jmclaughlin724/tap/ast-codemap
 ```
+
+*(Alias: `brew install jmclaughlin724/tap/codemap` also resolves to `ast-codemap`.)*
 
 ## Upgrade
 
 ```bash
-brew update && brew upgrade codemap
+brew update && brew upgrade ast-codemap
 ```
 
 ## Verify
