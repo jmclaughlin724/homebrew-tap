@@ -1,0 +1,109 @@
+name: oxcgen update
+
+on:
+  schedule:
+    - cron: "35 6 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash -xeuo pipefail {0}
+
+concurrency:
+  group: oxcgen-update
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.formula.outputs.version }}
+      changed: ${{ steps.formula.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Generate the formula for npm's latest oxcgen
+        id: formula
+        run: |
+          version="$(curl -fsSL https://registry.npmjs.org/oxcgen/latest | jq -r .version)"
+          bin/oxcgen-formula "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if git diff --quiet -- Formula/oxcgen.rb; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.formula.outputs.changed == 'true'
+        with:
+          name: formula
+          path: Formula/oxcgen.rb
+
+  test:
+    needs: plan
+    if: needs.plan.outputs.changed == 'true'
+    strategy:
+      matrix:
+        os: [ macos-26 ]
+        include:
+          - os: ubuntu-latest
+            container:
+              image: ghcr.io/homebrew/brew:main
+              options: --privileged
+    runs-on: ${{ matrix.os }}
+    container: ${{ fromJSON(toJSON(matrix.container)) }} # zizmor: ignore[unpinned-images]
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Set up Homebrew
+        id: set-up-homebrew
+        uses: Homebrew/actions/setup-homebrew@b4c226ae32acab42c7c2c0745ad224a1e9958022 # 2026.11.30.1
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: formula
+          path: ${{ steps.set-up-homebrew.outputs.repository-path }}/Formula
+
+      - name: Install, test and audit the new formula
+        env:
+          FORMULA: ${{ steps.set-up-homebrew.outputs.tap-name }}/oxcgen
+        run: |
+          brew install --formula "$FORMULA"
+          brew test "$FORMULA"
+          brew audit --strict --online --formula "$FORMULA"
+
+  commit:
+    needs: [plan, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: formula
+          path: Formula
+
+      - name: Set up git
+        uses: Homebrew/actions/git-user-config@b4c226ae32acab42c7c2c0745ad224a1e9958022 # 2026.11.30.1
+
+      - name: Commit the tested formula
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          git add Formula/oxcgen.rb
+          git commit -m "oxcgen $VERSION"
+          git push
