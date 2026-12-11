@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+registry="https://registry.npmjs.org"
+root="$(cd "$(dirname "$0")/.." && pwd)"
+version="${1:-$(curl -fsSL "$registry/oxcgen/latest" | jq -r .version)}"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+curl -fsSL "$registry/oxcgen/$version" > "$work/oxcgen.json"
+jq -r --arg v "$version" '.optionalDependencies // {} | to_entries[] | select(.key | test("^oxcgen-(darwin|linux)-")) | "\(.key) \(.value)"' "$work/oxcgen.json" > "$work/platforms"
+[ -s "$work/platforms" ] || { echo "oxcgen@$version lists no darwin or linux platform package" >&2; exit 1; }
+
+declare -A url sha
+while read -r package pinned; do
+  [ "$pinned" = "$version" ] || { echo "oxcgen@$version pins $package@$pinned" >&2; exit 1; }
+  curl -fsSL "$registry/$package/$version" > "$work/$package.json"
+  tarball="$(jq -r .dist.tarball "$work/$package.json")"
+  integrity="$(jq -r .dist.integrity "$work/$package.json")"
+  curl -fsSL "$tarball" -o "$work/$package.tgz"
+  actual="sha512-$(openssl dgst -sha512 -binary "$work/$package.tgz" | openssl base64 -A)"
+  [ "$actual" = "$integrity" ] || { echo "$package@$version: npm integrity $integrity, downloaded $actual" >&2; exit 1; }
+  url[$package]="$tarball"
+  sha[$package]="$(openssl dgst -sha256 -r "$work/$package.tgz" | cut -d' ' -f1)"
+done < "$work/platforms"
+
+platform_block() {
+  local os="$1" block="$2" cpus=()
+  for cpu in arm64 x64; do
+    [ -n "${url[oxcgen-$os-$cpu]:-}" ] && cpus+=("$cpu")
+  done
+  [ "${#cpus[@]}" -gt 0 ] || return 0
+  printf '\n  %s do\n' "$block"
+  if [ "${#cpus[@]}" -eq 1 ]; then
+    case "${cpus[0]}" in
+      arm64) printf '    depends_on arch: :arm64\n\n' ;;
+      x64) printf '    depends_on arch: :x86_64\n\n' ;;
+    esac
+  fi
+  local first=1
+  for cpu in "${cpus[@]}"; do
+    [ "$first" -eq 1 ] || printf '\n'
+    first=0
+    case "$cpu" in
+      arm64) printf '    on_arm do\n' ;;
+      x64) printf '    on_intel do\n' ;;
+    esac
+    printf '      url "%s"\n      sha256 "%s"\n    end\n' "${url[oxcgen-$os-$cpu]}" "${sha[oxcgen-$os-$cpu]}"
+  done
+  printf '  end\n'
+}
+
+{
+  printf 'class Oxcgen < Formula\n'
+  printf '  desc "Verify, correct and format JS/TS edits with Oxlint, oxfmt and tsrs"\n'
+  printf '  homepage "%s"\n' "$(jq -r .homepage "$work/oxcgen.json")"
+  printf '  version "%s"\n' "$version"
+  printf '  license "%s"\n' "$(jq -r .license "$work/oxcgen.json")"
+  platform_block darwin on_macos
+  platform_block linux on_linux
+  printf '\n  def install\n'
+  printf '    bin.install Dir["native/bin/oxcgen-*"].fetch(0) => "oxcgen"\n'
+  printf '    prefix.install Dir["native/*-{LICENSE,NOTICE}"]\n'
+  printf '  end\n'
+  printf '\n  test do\n'
+  printf '    assert_match "oxcgen #{version} (native-rust)", shell_output("#{bin}/oxcgen --version")\n'
+  printf '  end\n'
+  printf 'end\n'
+} > "$root/Formula/oxcgen.rb"
+
+echo "Formula/oxcgen.rb: oxcgen $version for $(cut -d' ' -f1 "$work/platforms" | tr '\n' ' ')"
